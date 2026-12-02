@@ -61,16 +61,18 @@ I combine **18+ years of safety-critical railway signalling engineering** with i
 
 ![Coal Tiger: external engineering contributions](assets/external-contributions.png)
 
-## External engineering contributions — October 2026
+## External engineering contributions — October–December 2026
 
-The following changes were submitted to maintainers of established public projects. Acceptance and merge status are determined by the upstream projects, not this profile.
+**Recent upstream achievements:** OpenAI formally credited my diagnostic contribution in [PR #6286](https://github.com/openai/openai-agents-python/pull/6286) on 30 November 2026; ServiceNow merged my Go revocation-caller implementation in [PR #1](https://github.com/ServiceNow/ai-passport/pull/1) on 1 December 2026 following independent maintainer validation.
+
+The following contributions were submitted to maintainers of established public projects. Acceptance and merge status are determined by the upstream projects, not this profile.
 
 | Upstream contribution | Scope | Reproducible evidence |
 | --- | --- | --- |
 | **[Palo Alto Networks — Prisma AIRS integrations PR #72](https://github.com/PaloAltoNetworks/prisma-airs-integrations/pull/72)** | Corrected correlation-identifier documentation and added black-box request-contract tests for Codex security hooks | Four tests passed on Node.js and Bash; PowerShell not run locally; no claimed production vulnerability |
-| **[ServiceNow — AI Passport PR #1](https://github.com/ServiceNow/ai-passport/pull/1)** | Independently authored Go revocation-caller example for the public draft specification, with fail-closed HTTP handling | 74/74 caller cases and 57/57 executed HTTP cases passed; 17 HTTP cases skipped by the published runner; no production certification |
+| **[ServiceNow — AI Passport PR #1](https://github.com/ServiceNow/ai-passport/pull/1)** | Independently authored Go revocation-caller example for the public draft specification, with fail-closed HTTP handling | Merged 1 December 2026; independent maintainer validation: 74/74 caller cases, 57 HTTP cases passed and 17 skipped; no production certification |
 | **[OpenAI — Recursive agent delegation budget proposal #5453](https://github.com/openai/openai-agents-python/issues/5453)** | Independently reproduced per-run vs nested-run budget behaviour and proposed an opt-in, inherited agent-tool recursion depth guard | [Public research patch and offline tests](https://github.com/BlackRonin-coder/openai-agents-recursive-budget-research): 1,188 local tests passed, 63 skipped; public CI added; upstream feature proposal open, not accepted |
-| **[OpenAI — Agents Python SDK issue #5441](https://github.com/openai/openai-agents-python/issues/5441#issuecomment-6477852452)** | Public source-path analysis of file-editing call ID propagation across approval planning and execution | Code inspection and targeted regression recommendations; no patch submitted or end-to-end test claimed |
+| **[OpenAI — Agents Python SDK issue #5441](https://github.com/openai/openai-agents-python/issues/5441#issuecomment-6477852452)** | Public source-path analysis of file-editing call ID propagation across approval planning and execution | Diagnostic contribution formally credited in [merged PR #6286](https://github.com/openai/openai-agents-python/pull/6286), 30 November 2026; missing enclosing tool-call ID traced; no patch authorship claimed |
 | **[Anthropic — Sandbox Runtime issue #783](https://github.com/anthropics/sandbox-runtime/issues/783#issuecomment-6478263746)** | Public source-grounded analysis of sandbox violation records, invocation attribution, policy updates and independent execution evidence | Four falsifiable synthetic test scenarios proposed; not a code patch or executed cross-platform evaluation |
 | **[Anthropic — Sandbox Runtime PR #789](https://github.com/anthropics/sandbox-runtime/pull/789)** | Fix and regression tests for incorrect zero/negative violation-tail retrieval; originally reproduced against upstream | 47 targeted tests passed, one Linux-only test skipped on macOS; TypeScript type checks and formatting passed; submitted, not yet merged |
 
