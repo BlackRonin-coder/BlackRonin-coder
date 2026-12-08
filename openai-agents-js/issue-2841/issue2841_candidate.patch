@@ -1,0 +1,380 @@
+diff --git a/packages/agents-extensions/src/ai-sdk-ui/uiMessageStream.ts b/packages/agents-extensions/src/ai-sdk-ui/uiMessageStream.ts
+index 414c3af..7159f82 100644
+--- a/packages/agents-extensions/src/ai-sdk-ui/uiMessageStream.ts
++++ b/packages/agents-extensions/src/ai-sdk-ui/uiMessageStream.ts
+@@ -35,6 +35,153 @@ export type AiSdkUiMessageStreamResponseOptions = {
+   statusText?: string;
+ };
+ 
++/**
++ * Opt-in strict rendering. The UI may hold tool previews until a model
++ * response supplies its completed reasoning summary (or its turn ends).
++ * This does not delay or authorise actual tool execution.
++ */
++export type AiSdkUiMessageStreamOptions = {
++  strictReasoningOrder?: boolean;
++  maxBufferedEvents?: number;
++  maxBufferedBytes?: number;
++  maxPendingMs?: number;
++};
++
++function isToolPresentationEvent(event: RunStreamEvent): boolean {
++  if (event.type === 'raw_model_stream_event') {
++    const data = event.data;
++    return data.type === 'model' && !!data.toolInput;
++  }
++  return event.type === 'run_item_stream_event' &&
++    event.name === 'tool_called';
++}
++
++function isVisibleReasoningRawEvent(event: RunStreamEvent): boolean {
++  if (event.type !== 'raw_model_stream_event' ||
++      event.data.type !== 'model' || !event.data.event) return false;
++  const eventType = event.data.event.type;
++  return eventType === 'response.reasoning_summary_text.delta' ||
++    eventType === 'response.reasoning_summary_text.done' ||
++    eventType === 'reasoning-start' ||
++    eventType === 'reasoning-delta' ||
++    eventType === 'reasoning-end';
++}
++
++function isModelTurnBoundary(event: RunStreamEvent): boolean {
++  return event.type === 'agent_updated_stream_event' ||
++    (event.type === 'raw_model_stream_event' &&
++      event.data.type === 'response_started');
++}
++
++function eventApproxBytes(event: RunStreamEvent): number {
++  // Avoid JSON serializing rich SDK objects that may be cyclic.
++  if (event.type === 'run_item_stream_event') {
++    const raw = (event.item as { rawItem?: { arguments?: unknown } }).rawItem;
++    const args = raw?.arguments;
++    return typeof args === 'string' ? args.length * 2 + 256 : 256;
++  }
++  if (event.type !== 'raw_model_stream_event') return 256;
++  const data = event.data;
++  if (data.type === 'model' && data.toolInput?.type === 'delta') {
++    return typeof data.toolInput.delta === 'string'
++      ? data.toolInput.delta.length * 2 + 128
++      : 256;
++  }
++  return 256;
++}
++
++/** A per-model-turn sequencing gate with bounded holding capacity. */
++async function* strictReasoningEventGate(
++  events: AsyncIterable<RunStreamEvent>,
++  options: AiSdkUiMessageStreamOptions,
++  cancel?: (reason?: unknown) => Promise<void>,
++): AsyncIterable<RunStreamEvent> {
++  const maxEvents = options.maxBufferedEvents ?? 512;
++  const maxBytes = options.maxBufferedBytes ?? 262_144;
++  const maxPendingMs = options.maxPendingMs ?? 30_000;
++  if (maxEvents < 1 || maxBytes < 1 || maxPendingMs < 1) {
++    throw new Error('UI_REASONING_GATE_INVALID_LIMITS');
++  }
++  const pending: RunStreamEvent[] = [];
++  let heldBytes = 0;
++  let pendingSince = 0;
++  const iterator = events[Symbol.asyncIterator]();
++  let completed = false;
++  const drain = function* (): Generator<RunStreamEvent, void, void> {
++    for (const event of pending) yield event;
++    pending.length = 0;
++    heldBytes = 0;
++    pendingSince = 0;
++  };
++  const hold = (event: RunStreamEvent) => {
++    pending.push(event);
++    heldBytes += eventApproxBytes(event);
++    if (pending.length > maxEvents || heldBytes > maxBytes) {
++      throw new Error('UI_REASONING_GATE_CAPACITY_EXCEEDED');
++    }
++  };
++  try {
++    while (true) {
++      let timer: ReturnType<typeof setTimeout> | undefined;
++      let next: IteratorResult<RunStreamEvent>;
++      try {
++        const waitMs = pending.length
++          ? Math.max(1, maxPendingMs - (Date.now() - pendingSince))
++          : 0;
++        next = waitMs > 0
++          ? await Promise.race([
++              iterator.next(),
++              new Promise<IteratorResult<RunStreamEvent>>((_, reject) => {
++                timer = setTimeout(() =>
++                  reject(new Error('UI_REASONING_GATE_WAIT_TIMEOUT')), waitMs);
++              }),
++            ])
++          : await iterator.next();
++      } finally {
++        if (timer !== undefined) clearTimeout(timer);
++      }
++      if (next.done) {
++        completed = true;
++        yield* drain();
++        return;
++      }
++      const event = next.value;
++      if (pending.length) {
++        if (event.type === 'run_item_stream_event' &&
++            event.name === 'reasoning_item_created') {
++          yield event;
++          yield* drain();
++        } else if (event.type === 'run_item_stream_event' &&
++                   event.name === 'tool_approval_requested') {
++          // Human approval must never deadlock behind an optional UI ordering gate.
++          // Liveness takes precedence over strict ordering for this path.
++          yield* drain();
++          yield event;
++        } else if (isModelTurnBoundary(event)) {
++          yield* drain();
++          yield event;
++        } else if (isVisibleReasoningRawEvent(event)) {
++          // Strict mode displays only completed SDK reasoning items.
++          // This avoids presenting a partial summary that is later corrected.
++          continue;
++        } else {
++          hold(event);
++        }
++      } else if (isVisibleReasoningRawEvent(event)) {
++        // Preserve provider summary deltas only in default low-latency mode.
++        continue;
++      } else if (isToolPresentationEvent(event)) {
++        pendingSince = Date.now();
++        hold(event);
++      } else {
++        yield event;
++      }
++    }
++  } finally {
++    if (!completed) await cancel?.('UI_REASONING_GATE_ABORTED');
++  }
++}
++
+ type ToolInputPayload = {
+   toolCallId: string;
+   toolName: string;
+@@ -274,6 +421,15 @@ async function* buildUiMessageStream(
+   const streamedTextItemIds = new Set<string>();
+   const startedToolCalls = new Set<string>();
+   const emittedToolOutputs = new Set<string>();
++  // Provider-approved summary deltas, scoped to a response.
++  let streamedReasoningId: string | null = null;
++  let streamedReasoningProviderId: string | null = null;
++  let streamedReasoningForResponse = false;
++  const streamedReasoningBlocks: Array<{
++    id: string | null;
++    text: string;
++    matched: boolean;
++  }> = [];
+   // FIFO fallback for tool_search outputs that do not carry an explicit call_id.
+   const pendingToolSearchCallIds: string[] = [];
+   const pendingServerToolSearchCallIds: string[] = [];
+@@ -317,8 +473,21 @@ async function* buildUiMessageStream(
+     }
+   };
+ 
++  const closeStreamedReasoning = function* (): Generator<
++    UIMessageChunk, void, void
++  > {
++    if (streamedReasoningId !== null) {
++      yield { type: 'reasoning-end', id: streamedReasoningId };
++      streamedReasoningId = null;
++      streamedReasoningProviderId = null;
++    }
++  };
++
+   for await (const event of events) {
+     if (event.type === 'agent_updated_stream_event') {
++      yield* closeStreamedReasoning();
++      streamedReasoningForResponse = false;
++      streamedReasoningBlocks.length = 0;
+       // Call IDs belong to an agent; the handoff target can reuse them.
+       yield* finishStep();
+       startedToolCalls.clear();
+@@ -328,6 +497,9 @@ async function* buildUiMessageStream(
+     if (event.type === 'raw_model_stream_event') {
+       const data = event.data;
+       if (data.type === 'response_started') {
++        yield* closeStreamedReasoning();
++        streamedReasoningForResponse = false;
++        streamedReasoningBlocks.length = 0;
+         if (stepHasStreamedToolInput) {
+           yield* finishStep();
+         }
+@@ -340,6 +512,7 @@ async function* buildUiMessageStream(
+       }
+ 
+       if (data.type === 'output_text_delta') {
++        yield* closeStreamedReasoning();
+         yield* ensureMessageStart();
+         yield* ensureStepStart();
+         responseHasText = true;
+@@ -366,8 +539,75 @@ async function* buildUiMessageStream(
+         };
+       }
+ 
++      if (data.type === 'model' && data.event) {
++        // Never forward unrestricted/hidden model reasoning content.
++        const providerEvent = data.event as {
++          type?: string;
++          delta?: unknown;
++          id?: unknown;
++          item_id?: unknown;
++          summary_index?: unknown;
++        };
++        const providerReasoningBlockId =
++          typeof providerEvent.id === 'string'
++            ? providerEvent.id
++            : typeof providerEvent.item_id === 'string'
++              ? providerEvent.item_id + ':' +
++                String(providerEvent.summary_index ?? 0)
++              : null;
++        if (providerEvent.type === 'reasoning-start') {
++          yield* closeStreamedReasoning();
++        }
++        if (
++          (providerEvent.type === 'response.reasoning_summary_text.delta' ||
++            providerEvent.type === 'reasoning-delta') &&
++          typeof providerEvent.delta === 'string' &&
++          providerEvent.delta.length > 0
++        ) {
++          yield* ensureMessageStart();
++          yield* ensureStepStart();
++          if (
++            streamedReasoningId !== null &&
++            providerReasoningBlockId !== null &&
++            streamedReasoningProviderId !== null &&
++            streamedReasoningProviderId !== providerReasoningBlockId
++          ) {
++            yield* closeStreamedReasoning();
++          }
++          if (streamedReasoningId === null) {
++            streamedReasoningProviderId = providerReasoningBlockId;
++            streamedReasoningBlocks.push({
++              id: providerReasoningBlockId,
++              text: '',
++              matched: false,
++            });
++            streamedReasoningId = createId('reasoning');
++            yield { type: 'reasoning-start', id: streamedReasoningId };
++          }
++          streamedReasoningForResponse = true;
++          const lastReasoningBlock =
++            streamedReasoningBlocks[streamedReasoningBlocks.length - 1];
++          lastReasoningBlock.text += providerEvent.delta;
++          yield {
++            type: 'reasoning-delta',
++            id: streamedReasoningId,
++            delta: providerEvent.delta,
++          };
++        }
++      }
++      if (
++        data.type === 'model' && data.event &&
++        (data.event.type === 'reasoning-end' ||
++          data.event.type === 'response.reasoning_summary_text.done')
++      ) {
++        yield* closeStreamedReasoning();
++      }
++
+       if (data.type === 'model' && data.toolInput) {
+         const input = data.toolInput;
++        if (input.type === 'start') {
++          yield* closeStreamedReasoning();
++        }
+         if (input.type === 'start') {
+           yield* ensureMessageStart();
+           yield* ensureStepStart();
+@@ -383,6 +623,7 @@ async function* buildUiMessageStream(
+       }
+ 
+       if (data.type === 'response_done') {
++        yield* closeStreamedReasoning();
+         if (textOpen) {
+           textOpen = false;
+           yield { type: 'text-end', id: currentTextId };
+@@ -547,24 +788,57 @@ async function* buildUiMessageStream(
+       }
+ 
+       if (event.name === 'reasoning_item_created') {
+-        yield* ensureMessageStart();
+-        const reasoningId = createId('reasoning');
+         const reasoningText = extractReasoningText(
+           event.item as RunReasoningItem,
+         );
+-        if (reasoningText) {
+-          yield { type: 'reasoning-start', id: reasoningId };
+-          yield {
+-            type: 'reasoning-delta',
+-            id: reasoningId,
+-            delta: reasoningText,
++        if (!reasoningText) continue;
++        // Preserve the complete summary without double-emitting the prefix.
++        // A divergent completion is emitted as a replacement summary rather
++        // than silently discarded. Never synthesize hidden model reasoning.
++        if (streamedReasoningForResponse) {
++          const rawReasoning = (event.item as RunReasoningItem).rawItem as {
++            id?: unknown;
+           };
+-          yield { type: 'reasoning-end', id: reasoningId };
++          const completedId =
++            typeof rawReasoning.id === 'string' ? rawReasoning.id : null;
++          const unmatched = streamedReasoningBlocks.filter(
++            (block) => !block.matched &&
++              (completedId === null ||
++                block.id === completedId ||
++                block.id?.startsWith(completedId + ':')),
++          );
++          const allText = unmatched.map((block) => block.text).join('');
++          let remainder = reasoningText;
++          if (unmatched.length > 0 && reasoningText.startsWith(allText)) {
++            for (const block of unmatched) block.matched = true;
++            remainder = reasoningText.slice(allText.length);
++          } else {
++            const individual = unmatched.find(
++              (block) => reasoningText.startsWith(block.text),
++            );
++            if (individual) {
++              individual.matched = true;
++              remainder = reasoningText.slice(individual.text.length);
++            }
++          }
++          if (!remainder) continue;
++          yield* ensureMessageStart();
++          const correctionId = createId('reasoning');
++          yield { type: 'reasoning-start', id: correctionId };
++          yield { type: 'reasoning-delta', id: correctionId, delta: remainder };
++          yield { type: 'reasoning-end', id: correctionId };
++          continue;
+         }
++        yield* ensureMessageStart();
++        const reasoningId = createId('reasoning');
++        yield { type: 'reasoning-start', id: reasoningId };
++        yield { type: 'reasoning-delta', id: reasoningId, delta: reasoningText };
++        yield { type: 'reasoning-end', id: reasoningId };
+       }
+     }
+   }
+ 
++  yield* closeStreamedReasoning();
+   if (textOpen) {
+     yield { type: 'text-end', id: currentTextId };
+   }
+@@ -580,9 +854,13 @@ async function* buildUiMessageStream(
+  */
+ export function createAiSdkUiMessageStream(
+   source: AiSdkUiMessageStreamSource,
++  options: AiSdkUiMessageStreamOptions = {},
+ ): ReadableStream<UIMessageChunk> {
+   const { events, cancel } = resolveEventSource(source);
+-  const iterator = buildUiMessageStream(events)[Symbol.asyncIterator]();
++  const orderedEvents = options.strictReasoningOrder
++    ? strictReasoningEventGate(events, options, cancel)
++    : events;
++  const iterator = buildUiMessageStream(orderedEvents)[Symbol.asyncIterator]();
+   let cancelled = false;
+ 
+   return new ReadableStream<UIMessageChunk>({
