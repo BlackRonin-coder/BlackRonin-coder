@@ -28,7 +28,9 @@ A public research overview exploring residuals, scientific uncertainty, alternat
 
 ### [**EXPLORE THE DARK MATTER SEARCH →**](https://github.com/BlackRonin-coder/hidden-cause-scaling)
 
-**NEW · 3 NOVEMBER 2026:** [Scientific research progress — real observational controls, uncertainty analysis and remaining falsification gates](https://github.com/BlackRonin-coder/hidden-cause-scaling/blob/main/docs/RESEARCH_PROGRESS_2026_11_03.md). *No independent theory validation or particle-detection claim.*
+**NEW · 30 DECEMBER 2026:** [Scientific research progress — comparative evidence, cross-scale consistency and falsification](https://github.com/BlackRonin-coder/hidden-cause-scaling/blob/main/docs/RESEARCH_PROGRESS_2026_12_30.md). *Further internal computational research; no independent theory validation or particle-detection claim.*
+
+[Previous research update — 3 November 2026](https://github.com/BlackRonin-coder/hidden-cause-scaling/blob/main/docs/RESEARCH_PROGRESS_2026_11_03.md).
 
 **Also featured:** [NEOM — How the Bindu Method Could Make NEOM Work](docs/NEOM_Bindu_Public_Case_Study_2026.md)
 
